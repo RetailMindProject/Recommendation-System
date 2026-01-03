@@ -1,5 +1,5 @@
 from fastapi import FastAPI
-from .routes.recommend import router as reco_router
+from .routes.pos_recommend import router as pos_reco_router
 
 app = FastAPI(title="Reco API")
-app.include_router(reco_router)
+app.include_router(pos_reco_router)

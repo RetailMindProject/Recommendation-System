@@ -1,8 +1,4 @@
-from urllib.parse import quote_plus
+import os
 
-username = "root"
-password = quote_plus("")
-host = "localhost"
-database = "ec_db"
-
-DATABASE_URL = f"mysql+mysqlconnector://{username}:{password}@{host}/{database}"
+# POS backend configuration
+POS_BASE_URL = os.getenv("POS_BASE_URL", "http://localhost:8081")

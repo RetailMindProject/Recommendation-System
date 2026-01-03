@@ -4,7 +4,6 @@ api_data = {
     "behaviors": [],
     "products": {},
     "users": {},
-    "sellers": {},
 }
 
 api_lock = RLock()

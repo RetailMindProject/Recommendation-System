@@ -1,0 +1,60 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+dist/
+build/
+
+# Virtual Environment
+venv/
+env/
+ENV/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Model Artifacts (keep structure, ignore files)
+*.keras
+*.joblib
+*.h5
+*.pb
+*.pkl
+
+# Training outputs (keep structure)
+models/*/checkpoints/
+models/*/*.keras
+models/*/*.joblib
+models/*/test_metrics.json
+
+# Root-level artifacts (should be in models/)
+final_recommendation_model.keras
+encoders.joblib
+training_columns.joblib
+price_scaler.joblib
+aux_scalers.joblib
+
+# Reports (keep structure)
+reports/*.csv
+reports/*.json
+
+# Artifacts directory
+artifacts/*.json
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# Environment variables
+.env
+.env.local
+
