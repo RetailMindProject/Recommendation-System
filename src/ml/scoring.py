@@ -352,6 +352,15 @@ def recommend_for_user(user_id_raw: int, top_k=10, candidate_limit=200):
     category_affinity = compute_category_affinity(user_id_raw, categories, recency_weights)
     
     candidates = get_candidates(candidate_limit)
+    if len(candidates) == 0:
+        import logging
+        logger = logging.getLogger(__name__)
+        logger.warning(
+            f"get_candidates returned empty DataFrame for user {user_id_raw}. "
+            f"api_data['products'] count: {len(api_data['products'])}, "
+            f"candidate_limit: {candidate_limit}"
+        )
+        return []
     user_enc = encode_with_unknown(encoders["user_id"], user_id_raw)
     now = pd.Timestamp.now()
     # Convert time features to Python floats immediately to avoid numpy array issues

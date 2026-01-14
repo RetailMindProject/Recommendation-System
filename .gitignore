@@ -4,14 +4,32 @@ __pycache__/
 *$py.class
 *.so
 .Python
-*.egg-info/
-dist/
 build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+pip-wheel-metadata/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
 
 # Virtual Environment
 venv/
 env/
 ENV/
+env.bak/
+venv.bak/
+.venv
 
 # IDE
 .vscode/
@@ -19,42 +37,85 @@ ENV/
 *.swp
 *.swo
 *~
+.DS_Store
+*.sublime-project
+*.sublime-workspace
 
-# Model Artifacts (keep structure, ignore files)
-*.keras
-*.joblib
-*.h5
-*.pb
-*.pkl
+# Jupyter Notebook
+.ipynb_checkpoints
+*.ipynb
 
-# Training outputs (keep structure)
-models/*/checkpoints/
-models/*/*.keras
-models/*/*.joblib
-models/*/test_metrics.json
+# Model Files (Large binary files - uncomment if you want to ignore them)
+# *.keras
+# *.joblib
+# models/
+# artifacts/
+# final_recommendation_model.keras
+# encoders.joblib
+# aux_scalers.joblib
+# price_scaler.joblib
+# training_columns.joblib
 
-# Root-level artifacts (should be in models/)
-final_recommendation_model.keras
-encoders.joblib
-training_columns.joblib
-price_scaler.joblib
-aux_scalers.joblib
-
-# Reports (keep structure)
+# Reports and Evaluation Results
 reports/*.csv
 reports/*.json
-
-# Artifacts directory
-artifacts/*.json
-
-# OS
-.DS_Store
-Thumbs.db
+# Keep reports directory structure
+!reports/.gitkeep
 
 # Logs
 *.log
+logs/
+*.log.*
 
-# Environment variables
+# Environment Variables
 .env
 .env.local
+.env.*.local
 
+# OS
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+Desktop.ini
+
+# Temporary Files
+*.tmp
+*.temp
+*.bak
+*.swp
+*~
+
+# Debug Files
+debug_*.py
+debug_*.pyc
+
+# Test Coverage
+.coverage
+.pytest_cache/
+.tox/
+htmlcov/
+.hypothesis/
+
+# MyPy
+.mypy_cache/
+.dmypy.json
+dmypy.json
+
+# Pyre
+.pyre/
+
+# TensorBoard
+runs/
+*.tfevents.*
+
+# Model Checkpoints (if you want to ignore checkpoints)
+# models/*/checkpoints/
+
+# Keep specific model files (uncomment the model ignore section above if you want to ignore all models)
+# But keep the production model in artifacts/ if needed
+# !artifacts/encoders.joblib
+# !artifacts/final_recommendation_model.keras

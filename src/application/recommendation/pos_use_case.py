@@ -233,7 +233,7 @@ def get_pos_recommendations(
 ) -> Dict[str, Any]:
     """
     Get recommendations for a customer using POS backend.
-    Returns unified response with forYou, popular, and offersForYou rows.
+    Returns unified response with for_you, popular, and offers rows.
     
     Args:
         customer_id: Customer ID
@@ -243,7 +243,7 @@ def get_pos_recommendations(
         auth_header: Optional Authorization header value to forward to POS backend
         
     Returns:
-        Dict with customerId and rows (forYou, popular, offersForYou)
+        Dict with user_id and rows (for_you, popular, offers) - uses snake_case for top-level keys
     """
     client = POSClient()
     
@@ -424,6 +424,15 @@ def get_pos_recommendations(
                 candidate_limit=len(candidates_for_scoring)
             )
         
+        # DEBUG: Log if phase1_recs is empty
+        if not phase1_recs:
+            logger.warning(
+                f"Warm user {customer_id} with {history_len} purchases: "
+                f"recommend_for_user returned empty list. "
+                f"candidates_for_scoring count: {len(candidates_for_scoring)}, "
+                f"pos_candidates count: {len(pos_candidates)}"
+            )
+        
         # Convert to for_you format (Phase-1 scores are already final, NO popularity blending)
         for_you = []
         seen_product_ids = set()
@@ -446,7 +455,7 @@ def get_pos_recommendations(
                 "offer": None
             })
     
-    # Build offers row: intersection of forYou + products with active offers
+    # Build offers row: intersection of for_you + products with active offers
     # Then fill to MIN_OFFERS_K if needed
     for_you_product_ids = [item["productId"] for item in for_you if item.get("productId") is not None]
     offers_by_products = client.fetch_active_offers_by_products(for_you_product_ids, auth_header=auth_header)
@@ -487,7 +496,7 @@ def get_pos_recommendations(
         
         offer_boosts[product_id] = offer_boost
     
-    # Build offers row: only products that are in forYou AND have active offers
+    # Build offers row: only products that are in for_you AND have active offers
     # Rerank by: final_score = base_score * (1 + offer_boost)
     offers_row = []
     for item in for_you:
@@ -617,7 +626,7 @@ def get_pos_recommendations(
     offers_row.sort(key=lambda x: x["score"], reverse=True)
     offers_row = offers_row[:top_k]  # Keep topK
     
-    # Update forYou items to include offer status
+    # Update for_you items to include offer status
     for_you_product_ids_set = set(for_you_product_ids)
     for item in for_you:
         product_id = item.get("productId")

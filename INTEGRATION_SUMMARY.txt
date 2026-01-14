@@ -1,0 +1,110 @@
+================================================================================
+RECOMMENDATION SYSTEM - BACKEND INTEGRATION SUMMARY
+================================================================================
+
+FLOW: Frontend → POS Backend → Recommendation Service → POS Backend → Frontend
+
+================================================================================
+1. POS BACKEND MUST EXPOSE (4 endpoints)
+================================================================================
+
+1. GET /api/reco/users/{customerId}/history?limit=20
+   Response: [{productId: int, eventTime: string}]
+
+2. GET /api/reco/products/candidates?limit=500&inStockOnly=true
+   Response: [{productId, name, categoryName, currentPrice, totalQty, ...}]
+
+3. GET /api/reco/trending?days=30&limit=500
+   Response: [{productId, name, categoryName, score}]
+
+4. POST /api/reco/offers/active-by-products
+   Body: [productId1, productId2, ...]
+   Response: [{productId, offer: {discountPercent?, offerStrength?, ...}}]
+
+All endpoints:
+- Accept Authorization header (forward from recommendation service)
+- Return [] on error (service handles gracefully)
+- Timeout: 10 seconds per call
+
+================================================================================
+2. POS BACKEND MUST CALL (1 endpoint)
+================================================================================
+
+GET {RECOMMENDATION_SERVICE_URL}/recommendations/pos/customers/{customerId}
+Query: ?topK=10&candidateLimit=500&inStockOnly=true
+Header: Authorization: Bearer <token> (forward from frontend)
+
+Response (RAW - mixed naming):
+{
+  "status": "success",
+  "user_id": 123,              // snake_case
+  "rows": {
+    "for_you": [...],          // snake_case
+    "popular": [...],
+    "offers": [...]
+  },
+  "meta": {topK, numForYou, ...}  // camelCase
+}
+
+CRITICAL: Backend MUST normalize before sending to frontend:
+- user_id → userId
+- for_you → forYou
+- Keep everything else as-is
+
+================================================================================
+3. CONFIGURATION
+================================================================================
+
+POS Backend:
+- RECOMMENDATION_SERVICE_URL (e.g., http://localhost:8000)
+
+Recommendation Service:
+- POS_BASE_URL (default: http://localhost:8081)
+
+================================================================================
+4. SECURITY (MUST IMPLEMENT)
+================================================================================
+
+- Extract customerId from authenticated user context (NEVER trust frontend)
+- Call recommendation service server-to-server (not exposed to frontend)
+- Forward Authorization header from frontend to recommendation service
+
+================================================================================
+5. ERROR HANDLING
+================================================================================
+
+- Recommendation service 500/timeout → Return fallback (trending) or error
+- POS endpoint fails → Return [] (service handles gracefully)
+- Gateway timeout: 30-60 seconds (service makes 4 sequential POS calls)
+
+================================================================================
+6. RESPONSE NORMALIZATION (Backend Responsibility)
+================================================================================
+
+Raw response from Recommendation Service:
+{
+  "user_id": 123,
+  "rows": {"for_you": [...], "popular": [...], "offers": [...]}
+}
+
+Normalized for Frontend:
+{
+  "userId": 123,
+  "rows": {"forYou": [...], "popular": [...], "offers": [...]}
+}
+
+================================================================================
+7. QUICK TEST
+================================================================================
+
+# Start recommendation service
+python -m scripts.main_api
+
+# Test endpoint
+curl "http://localhost:8000/recommendations/pos/customers/123?topK=10" \
+  -H "Authorization: Bearer TOKEN"
+
+================================================================================
+END
+================================================================================
+
