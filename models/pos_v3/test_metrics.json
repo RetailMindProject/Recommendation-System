@@ -1,10 +1,10 @@
 {
-  "auc": 0.710512638092041,
-  "loss": 0.6345409750938416,
+  "auc": 0.6983492374420166,
+  "loss": 0.6011652946472168,
   "report": null,
   "confusion_matrix": null,
   "model_version": "pos_v3",
-  "trained_at": "2025-12-30T21:08:26.510290",
+  "trained_at": "2026-02-21T03:24:31.203767",
   "random_seed": 42,
   "selected_user_ids": [
     17,

@@ -1,4 +1,5 @@
 import os
+import random
 import logging
 import numpy as np
 import pandas as pd
@@ -16,8 +17,10 @@ from src.ml.config import (
 
 logger = logging.getLogger(__name__)
 
-# REMOVED: Hybrid blending. This system uses pure Phase-1 personalized ranking.
-# Cold-start users (< MIN_HISTORY_FOR_PERSONALIZATION purchases) get trending fallback.
+# Segmentation rules:
+# CASE 1 (warm):     history_len >= MIN_HISTORY_FOR_PERSONALIZATION → Phase-1 personalized, source="personalized"
+# CASE 2 (new user): history_len <  MIN_HISTORY_FOR_PERSONALIZATION → surrogate warm user, source="random_user_preferences"
+# Stale users (last purchase > STALE_DAYS ago) still have sufficient history → treated as CASE 1.
 
 # Offers boost: final_score = base_score * (1 + offer_boost)
 # offer_boost capped at 0.15, default 0.05 if offer details missing
@@ -202,6 +205,27 @@ def prefilter_candidates(
     
     return filtered
 
+def _get_random_warm_user_id(exclude_id: int) -> int | None:
+    """
+    Return a random user ID from the encoder's known training users.
+    Used to find a surrogate warm user for cold-start recommendations.
+
+    Args:
+        exclude_id: The requesting customer's ID (excluded from selection).
+
+    Returns:
+        A random integer user ID, or None if no candidates exist.
+    """
+    from src.infrastructure.artifacts import encoders
+    candidates = [
+        u for u in encoders["user_id"].classes_
+        if u != "unknown" and str(u) != str(exclude_id)
+    ]
+    if not candidates:
+        return None
+    return int(random.choice(candidates))
+
+
 def _normalize_product_item(item: Dict[str, Any], score: float | None = None) -> Dict[str, Any]:
     """
     Normalize product item to unified format.
@@ -218,7 +242,9 @@ def _normalize_product_item(item: Dict[str, Any], score: float | None = None) ->
         "name": item.get("name") or "",
         "categoryName": item.get("categoryName") or "",
         "hasOffer": item.get("offer") is not None,
-        "offer": item.get("offer")
+        "offer": item.get("offer"),
+        "imageUrl": item.get("imageUrl"),
+        "imageAlt": item.get("imageAlt"),
     }
     if score is not None:
         normalized["score"] = float(score)
@@ -256,37 +282,21 @@ def get_pos_recommendations(
     # Enrich history with metadata from candidates/catalog
     pos_history_enriched = enrich_history_metadata(pos_history, pos_candidates)
     
+    # Build image lookup: productId → {imageUrl, imageAlt} from candidates
+    _img_map: Dict[int, Dict[str, Any]] = {
+        p["productId"]: {"imageUrl": p.get("imageUrl"), "imageAlt": p.get("imageAlt")}
+        for p in pos_candidates
+        if p.get("productId") is not None
+    }
+
     # Fetch trending for "popular" row (separate non-personalized list)
     trending = client.fetch_trending(days=30, limit=candidate_limit, auth_header=auth_header)
     popular = [
-        _normalize_product_item(item, score=item.get("score"))
+        {**_normalize_product_item(item, score=item.get("score")), **_img_map.get(item["productId"], {})}
         for item in trending
         if item.get("productId") is not None
     ]
-    
-    # If no history, return trending-based response
-    if not pos_history:
-        return {
-            "status": "success",
-            "user_id": customer_id,
-            "rows": {
-                "for_you": [],
-                "popular": popular[:top_k],
-                "offers": []
-            },
-            "meta": {
-                "topK": top_k,
-                "candidateLimit": candidate_limit,
-                "numForYou": 0,
-                "numPopular": len(popular[:top_k]),
-                "numOffers": 0,
-                "reason": "no_user_history",
-                "userSegment": "cold-start",
-                "isColdStart": True,
-                "isStale": False
-            }
-        }
-    
+
     # If no candidates, return error
     if not pos_candidates:
         return {
@@ -329,130 +339,182 @@ def get_pos_recommendations(
             f"Threshold: {unknown_threshold}"
         )
     
-    # EXPLICIT COLD-START AND STALE-USER FALLBACK: Hard switch, no blending
+    # ─────────────────────────────────────────────────────────────────────────
+    # USER SEGMENTATION
+    # CASE 1 (warm):     history_len >= MIN_HISTORY → Phase-1 personalized
+    # CASE 2 (new user): history_len <  MIN_HISTORY → surrogate warm-user prefs
+    # ─────────────────────────────────────────────────────────────────────────
     history_len = len(pos_history_enriched)
     is_cold_start = history_len < MIN_HISTORY_FOR_PERSONALIZATION
-    
-    # Compute days since last event for stale-user detection
+
+    # Stale detection (monitoring only — stale users still get personalization)
     days_since_last_event = None
     is_stale = False
-    if not is_cold_start and pos_history_enriched:
+    if pos_history_enriched:
         try:
             last_event_time = pd.to_datetime(pos_history_enriched[-1].get("eventTime", ""), utc=True)
             days_since_last_event = (pd.Timestamp.now(tz='UTC') - last_event_time).days
             is_stale = days_since_last_event > STALE_DAYS
         except Exception:
-            # If we can't parse the date, assume not stale
             days_since_last_event = None
             is_stale = False
-    
-    # Log user segment for monitoring
-    if is_cold_start:
-        user_segment = "cold-start"
-    elif is_stale:
-        user_segment = "stale"
-    else:
-        user_segment = "warm"
-    
+
+    user_segment = "new_user" if is_cold_start else ("stale" if is_stale else "warm")
+
     logger.info(
         f"User {customer_id} segment: {user_segment} "
         f"(history_len={history_len}, days_since_last={days_since_last_event}, "
         f"MIN_HISTORY={MIN_HISTORY_FOR_PERSONALIZATION}, STALE_DAYS={STALE_DAYS})"
     )
-    
-    # SAFETY: Ensure warm users use Phase-1 only (no hybrid blending)
-    if not is_cold_start and not is_stale:
-        assert POPULARITY_BLEND_DISABLED, "POPULARITY_BLEND_DISABLED must be True for warm users"
-        logger.debug(f"Warm user {customer_id}: Using Phase-1 personalized ranking (NO hybrid blending)")
-    
-    if is_cold_start or is_stale:
-        # COLD-START OR STALE: Return trending list (no personalization, hard switch)
-        reason = "cold-start" if is_cold_start else "stale"
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # CASE 2 — NEW / LOW-HISTORY USER → surrogate warm-user preferences
+    # ─────────────────────────────────────────────────────────────────────────
+    if is_cold_start:
         logger.info(
-            f"{reason.capitalize()} user {customer_id}: "
-            f"{'history_len=' + str(history_len) + ' < ' + str(MIN_HISTORY_FOR_PERSONALIZATION) if is_cold_start else f'days_since_last={days_since_last_event} > {STALE_DAYS}'}. "
-            f"Using trending fallback (no personalization, hard switch)."
+            f"New user {customer_id}: history_len={history_len} < {MIN_HISTORY_FOR_PERSONALIZATION}. "
+            f"Selecting a random surrogate warm user."
         )
         for_you = []
-        seen_product_ids = set()
-        for item in trending[:top_k]:
-            product_id = item.get("productId")
-            if product_id is None or product_id in seen_product_ids:
-                continue
-            seen_product_ids.add(product_id)
-            # Find product metadata from candidates
-            product_meta = next(
-                (p for p in pos_candidates if p.get("productId") == product_id),
-                {}
+        surrogate_id = None
+
+        for attempt in range(3):
+            candidate_surrogate_id = _get_random_warm_user_id(exclude_id=customer_id)
+            if candidate_surrogate_id is None:
+                logger.warning(
+                    f"No warm users found in encoder for surrogate selection "
+                    f"(cold-start user {customer_id})."
+                )
+                break
+
+            surrogate_history_raw = client.fetch_user_history(
+                candidate_surrogate_id, limit=20, auth_header=auth_header
             )
-            for_you.append({
-                "productId": product_id,
-                "name": product_meta.get("name", ""),
-                "categoryName": product_meta.get("categoryName", ""),
-                "score": float(item.get("score", 0.0)),
-                "hasOffer": False,
-                "offer": None
-            })
+            surrogate_history_enriched = enrich_history_metadata(surrogate_history_raw, pos_candidates)
+
+            if len(surrogate_history_enriched) >= MIN_HISTORY_FOR_PERSONALIZATION:
+                surrogate_id = candidate_surrogate_id
+                logger.info(
+                    f"Surrogate selected: user {surrogate_id} "
+                    f"(history_len={len(surrogate_history_enriched)}) "
+                    f"for cold-start user {customer_id}."
+                )
+
+                assert POPULARITY_BLEND_DISABLED, "POPULARITY_BLEND_DISABLED must be True"
+                with api_lock:
+                    populate_api_data_from_pos(surrogate_id, surrogate_history_enriched, pos_candidates)
+                    phase1_recs = recommend_for_user(
+                        user_id_raw=surrogate_id,
+                        top_k=top_k,
+                        candidate_limit=len(pos_candidates)
+                    )
+
+                seen_ids: Set[int] = set()
+                for rec in phase1_recs:
+                    pid = rec.get("product_id")
+                    if pid is None or pid in seen_ids:
+                        continue
+                    seen_ids.add(pid)
+                    _img = _img_map.get(pid, {})
+                    for_you.append({
+                        "productId": pid,
+                        "name": rec.get("product_name") or "",
+                        "categoryName": rec.get("category") or "",
+                        "score": float(rec.get("score", 0.0)),
+                        "source": "random_user_preferences",
+                        "hasOffer": False,
+                        "offer": None,
+                        "imageUrl": _img.get("imageUrl"),
+                        "imageAlt": _img.get("imageAlt"),
+                    })
+                break
+            else:
+                logger.warning(
+                    f"Surrogate attempt {attempt + 1}: user {candidate_surrogate_id} has "
+                    f"only {len(surrogate_history_enriched)} purchases — trying another."
+                )
+
+        # Last-resort fallback: if no valid surrogate found, use trending
+        # (guarantees recommendedForYou is never empty)
+        if not for_you:
+            logger.warning(
+                f"Cold-start user {customer_id}: no valid surrogate found; "
+                f"using trending as last-resort fallback."
+            )
+            seen_ids = set()
+            for item in trending[:top_k]:
+                pid = item.get("productId")
+                if pid is None or pid in seen_ids:
+                    continue
+                seen_ids.add(pid)
+                product_meta = next(
+                    (p for p in pos_candidates if p.get("productId") == pid), {}
+                )
+                for_you.append({
+                    "productId": pid,
+                    "name": product_meta.get("name", ""),
+                    "categoryName": product_meta.get("categoryName", ""),
+                    "score": float(item.get("score", 0.0)),
+                    "source": "random_user_preferences",
+                    "hasOffer": False,
+                    "offer": None,
+                    "imageUrl": product_meta.get("imageUrl"),
+                    "imageAlt": product_meta.get("imageAlt"),
+                })
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # CASE 1 — EXISTING USER (warm or stale) → Phase-1 personalized ranking
+    # ─────────────────────────────────────────────────────────────────────────
     else:
-        # WARM USER: Use Phase-1 personalized ranking (NO hybrid blending)
-        # SAFETY: Already checked above that POPULARITY_BLEND_DISABLED is True
-        
-        # Compute category affinity for prefiltering
+        assert POPULARITY_BLEND_DISABLED, "POPULARITY_BLEND_DISABLED must be True for warm users"
+        logger.debug(f"Warm user {customer_id}: Phase-1 personalized ranking (NO hybrid blending)")
+
         categories = [h.get("categoryName") for h in pos_history_enriched if h.get("categoryName")]
         from src.ml.scoring import compute_category_affinity
         user_category_affinity = compute_category_affinity(customer_id, categories)
-        
-        # Apply candidate pre-filtering (reduces noise before scoring)
+
         filtered_candidates = prefilter_candidates(
             raw_candidates=pos_candidates,
             trending=trending,
             user_category_affinity=user_category_affinity,
-            history_len=history_len
+            history_len=history_len,
         )
-        
-        # Use filtered candidates for scoring (if prefilter enabled)
         candidates_for_scoring = filtered_candidates if PREFILTER_ENABLED else pos_candidates
-        
+
         with api_lock:
             populate_api_data_from_pos(customer_id, pos_history_enriched, candidates_for_scoring)
-            
-            # Generate Phase-1 recommendations (model + recency + category affinity)
-            # This is the ONLY ranking logic for personalized recommendations
             phase1_recs = recommend_for_user(
                 user_id_raw=customer_id,
-                top_k=top_k,  # Get topK directly (no need for all candidates)
-                candidate_limit=len(candidates_for_scoring)
+                top_k=top_k,
+                candidate_limit=len(candidates_for_scoring),
             )
-        
-        # DEBUG: Log if phase1_recs is empty
+
         if not phase1_recs:
             logger.warning(
                 f"Warm user {customer_id} with {history_len} purchases: "
-                f"recommend_for_user returned empty list. "
-                f"candidates_for_scoring count: {len(candidates_for_scoring)}, "
-                f"pos_candidates count: {len(pos_candidates)}"
+                f"recommend_for_user returned empty. "
+                f"candidates_for_scoring={len(candidates_for_scoring)}, "
+                f"pos_candidates={len(pos_candidates)}"
             )
-        
-        # Convert to for_you format (Phase-1 scores are already final, NO popularity blending)
+
         for_you = []
-        seen_product_ids = set()
+        seen_product_ids: Set[int] = set()
         for rec in phase1_recs:
             product_id = rec.get("product_id")
             if product_id is None or product_id in seen_product_ids:
                 continue
             seen_product_ids.add(product_id)
-            
-            # Phase-1 final score = model_score + recency_boost + category_affinity_boost
-            # NO popularity blending for warm users
-            final_score = float(rec.get("score", 0.0))  # This is Phase-1 score (with boosts)
-            
+            _img = _img_map.get(product_id, {})
             for_you.append({
                 "productId": product_id,
                 "name": rec.get("product_name") or "",
                 "categoryName": rec.get("category") or "",
-                "score": final_score,
+                "score": float(rec.get("score", 0.0)),
+                "source": "personalized",
                 "hasOffer": False,
-                "offer": None
+                "offer": None,
+                "imageUrl": _img.get("imageUrl"),
+                "imageAlt": _img.get("imageAlt"),
             })
     
     # Build offers row: intersection of for_you + products with active offers
@@ -514,7 +576,9 @@ def get_pos_recommendations(
                 "baseScore": base_score,
                 "offerBoost": offer_boost,
                 "hasOffer": True,
-                "offer": offers_map[product_id]
+                "offer": offers_map[product_id],
+                "imageUrl": item.get("imageUrl"),
+                "imageAlt": item.get("imageAlt"),
             })
     
     # Sort offers row by final_score descending (reranked by offer strength)
@@ -602,8 +666,10 @@ def get_pos_recommendations(
                 "offerBoost": offer_boost,
                 "hasOffer": True,
                 "offer": offer_obj,
+                "imageUrl": offer_item.get("imageUrl") or _img_map.get(product_id, {}).get("imageUrl"),
+                "imageAlt": offer_item.get("imageAlt") or _img_map.get(product_id, {}).get("imageAlt"),
                 "isInStock": is_in_stock,
-                "discountPercent": discount_percent
+                "discountPercent": discount_percent,
             })
         
         # Sort additional items: prefer in-stock, then by discount desc, then by score desc
@@ -634,31 +700,58 @@ def get_pos_recommendations(
             item["hasOffer"] = True
             item["offer"] = offers_map[product_id]
     
-    # Build response with required structure
+    # ── TEMPORARY SEGMENTATION VERIFICATION LOG ──────────────────────────────
+    sources_in_fy = list({item.get("source", "unknown") for item in for_you})
+    _seg_msg = (
+        f"[SEGMENTATION_CHECK] "
+        f"user_id={customer_id} | "
+        f"history_len={history_len} | "
+        f"last_purchase_days_ago={days_since_last_event} | "
+        f"segment={user_segment} | "
+        f"is_cold_start={is_cold_start} | "
+        f"is_stale={is_stale} | "
+        f"recommendedForYou_len={len(for_you)} | "
+        f"popular_len={len(popular[:top_k])} | "
+        f"offers_len={len(offers_row)} | "
+        f"sources_in_for_you={sources_in_fy}"
+    )
+    logger.warning(_seg_msg)
+    # Also write to a temp file so tests can capture it regardless of log routing
+    try:
+        import tempfile, pathlib
+        _log_path = pathlib.Path(tempfile.gettempdir()) / "resy_segmentation_check.log"
+        with open(_log_path, "a", encoding="utf-8") as _f:
+            import datetime
+            _f.write(f"{datetime.datetime.now().isoformat()} {_seg_msg}\n")
+    except Exception:
+        pass
+    # ─────────────────────────────────────────────────────────────────────────
+
+    # Build response — three rows always returned
     return {
         "status": "success",
         "user_id": customer_id,
         "rows": {
-            "for_you": for_you,
-            "popular": popular[:top_k],  # Limit popular to topK
-            "offers": offers_row
+            "recommendedForYou": for_you,        # CASE 1: source="personalized" | CASE 2: source="random_user_preferences"
+            "popular": popular[:top_k],           # Store-level trending, always present
+            "offers": offers_row,                 # Active offers, always present
         },
         "meta": {
             "topK": top_k,
             "candidateLimit": candidate_limit,
-            "numForYou": len(for_you),
+            "numRecommendedForYou": len(for_you),
             "numPopular": len(popular[:top_k]),
             "numOffers": len(offers_row),
-            "minHistoryForPersonalization": MIN_HISTORY_FOR_PERSONALIZATION,
-            "staleDays": STALE_DAYS,
+            "userSegment": user_segment,          # "warm" | "stale" | "new_user"
             "isColdStart": is_cold_start,
             "isStale": is_stale,
-            "userSegment": user_segment,
             "daysSinceLastEvent": days_since_last_event,
+            "minHistoryForPersonalization": MIN_HISTORY_FOR_PERSONALIZATION,
+            "staleDays": STALE_DAYS,
             "recencyTauDays": float(os.getenv("RECENCY_TAU_DAYS", "45.0")),
             "categoryAffinityBeta": float(os.getenv("CATEGORY_AFFINITY_BETA", "0.10")),
             "popularityBlendDisabled": POPULARITY_BLEND_DISABLED,
-            "minOffersK": MIN_OFFERS_K
+            "minOffersK": MIN_OFFERS_K,
         }
     }
 
